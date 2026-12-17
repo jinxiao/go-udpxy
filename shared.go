@@ -1,8 +1,11 @@
 package main
 
 import (
+	"io"
 	"net/http"
 	"net/netip"
+	"os"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -11,6 +14,8 @@ import (
 // A registry belongs to one receiving interface. Each address and port
 // has a single reader, independent of the number of HTTP clients.
 type streams struct {
+	sendfile bool
+
 	sync.Mutex
 	period   time.Duration
 	adaptive bool
@@ -19,10 +24,10 @@ type streams struct {
 
 const blockSize = 256 << 10
 
-// A reader owns the block until publication. Afterwards each queued writer
-// owns one reference. A canceled viewer can abandon its queue safely: those
-// blocks will be garbage collected instead of being returned to the pool.
+// A reader owns the block until publication. Each queued writer then
+// owns a reference, including blocks it must release on cancellation.
 type block struct {
+	file *os.File
 	refs atomic.Int32
 	n    int
 	buf  [blockSize]byte
@@ -32,6 +37,10 @@ var blocks = sync.Pool{New: func() any { return new(block) }}
 
 func (b *block) release() {
 	if b.refs.Add(-1) == 0 {
+		if b.file != nil {
+			b.file.Close()
+			b.file = nil
+		}
 		blocks.Put(b)
 	}
 }
@@ -72,6 +81,7 @@ func (p *streams) stop(addr netip.AddrPort, h *stream) {
 	close(h.done)
 	h.closeSocket()
 	for ch := range h.viewers {
+		delete(h.viewers, ch)
 		close(ch)
 	}
 }
@@ -97,8 +107,14 @@ func (s relay) pump(addr netip.AddrPort, h *stream) {
 		for {
 			b := blocks.Get().(*block)
 			n, err := drain(h.conn, b.buf[:])
+			if p.sendfile && n >= 32<<10 {
+				b.file = stageBlock(b.buf[:n])
+			}
 			p.Lock()
 			if p.active[addr] != h {
+				if b.file != nil {
+					b.file.Close()
+				}
 				p.Unlock()
 				return
 			}
@@ -143,21 +159,29 @@ func (s relay) pump(addr netip.AddrPort, h *stream) {
 	}
 }
 
+// Release queued file references even when the viewer cancels or is evicted.
+func (p *streams) unsubscribe(addr netip.AddrPort, h *stream, ch chan *block) {
+	p.Lock()
+	if _, ok := h.viewers[ch]; ok {
+		delete(h.viewers, ch)
+		close(ch)
+	}
+	if len(h.viewers) == 0 {
+		p.stop(addr, h)
+	}
+	p.Unlock()
+	for b := range ch {
+		b.release()
+	}
+}
+
 func (s relay) serveShared(w http.ResponseWriter, r *http.Request, addr netip.AddrPort) {
 	h, ch, err := s.subscribe(addr)
 	if err != nil {
 		http.Error(w, "Could not join multicast group", 502)
 		return
 	}
-	defer func() {
-		p := s.shared
-		p.Lock()
-		defer p.Unlock()
-		delete(h.viewers, ch)
-		if len(h.viewers) == 0 {
-			p.stop(addr, h)
-		}
-	}()
+	defer s.shared.unsubscribe(addr, h, ch)
 	ctrl := http.NewResponseController(w)
 	started := false
 	for {
@@ -185,7 +209,7 @@ func (s relay) serveShared(w http.ResponseWriter, r *http.Request, addr netip.Ad
 			}
 			err := ctrl.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err == nil {
-				_, err = w.Write(data.buf[:data.n])
+				err = data.writeTo(w, r.ProtoMajor == 1)
 			}
 			data.release()
 			if err != nil {
@@ -199,4 +223,20 @@ func (s relay) serveShared(w http.ResponseWriter, r *http.Request, addr netip.Ad
 			}
 		}
 	}
+}
+
+// Reopening gives each concurrent reader its own offset. The HTTP server
+// can send the file directly on a plain, close-delimited TCP response.
+// Never replay a partially transmitted block after a write error.
+func (b *block) writeTo(w http.ResponseWriter, plain bool) error {
+	if plain && b.file != nil {
+		f, err := os.Open("/proc/self/fd/" + strconv.FormatUint(uint64(b.file.Fd()), 10))
+		if err == nil {
+			defer f.Close()
+			_, err = io.CopyN(w, f, int64(b.n))
+			return err
+		}
+	}
+	_, err := w.Write(b.buf[:b.n])
+	return err
 }

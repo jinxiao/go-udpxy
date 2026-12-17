@@ -12,8 +12,9 @@ import (
 // has a single reader, independent of the number of HTTP clients.
 type streams struct {
 	sync.Mutex
-	period time.Duration
-	active map[netip.AddrPort]*stream
+	period   time.Duration
+	adaptive bool
+	active   map[netip.AddrPort]*stream
 }
 
 const blockSize = 256 << 10
@@ -77,9 +78,14 @@ func (p *streams) stop(addr netip.AddrPort, h *stream) {
 
 func (s relay) pump(addr netip.AddrPort, h *stream) {
 	p := s.shared
-	tick := time.NewTicker(p.period)
+	period := p.period
+	if p.adaptive {
+		period = min(period, 10*time.Millisecond)
+	}
+	tick := time.NewTicker(period)
 	defer tick.Stop()
 	last := time.Now()
+	sampled := last
 
 	for {
 		select {
@@ -87,6 +93,7 @@ func (s relay) pump(addr netip.AddrPort, h *stream) {
 			return
 		case <-tick.C:
 		}
+		total := 0
 		for {
 			b := blocks.Get().(*block)
 			n, err := drain(h.conn, b.buf[:])
@@ -119,8 +126,18 @@ func (s relay) pump(addr netip.AddrPort, h *stream) {
 				return
 			}
 			p.Unlock()
+			total += n
 			if n < blockSize-65536 {
 				break
+			}
+		}
+		if p.adaptive {
+			now := time.Now()
+			next := batchInterval(period, p.period, now.Sub(sampled), total)
+			sampled = now
+			if next != period {
+				period = next
+				tick.Reset(period)
 			}
 		}
 	}

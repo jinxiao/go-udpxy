@@ -18,6 +18,7 @@ func main() {
 	device := flag.String("interface", "", "multicast interface name (default system route)")
 	idle := flag.Duration("idle", 30*time.Second, "maximum wait for non-empty UDP data")
 	batch := flag.Duration("batch", 0, "Linux shared stream batching interval (1ms to 100ms, 0 disables)")
+	adaptive := flag.Bool("adaptive", false, "adapt each shared stream to its bitrate, with -batch as the maximum interval")
 	var interval string
 	flag.StringVar(&interval, "renew", "0", "Linux multicast renewal interval (e.g. 2m, 0 disables)")
 	flag.StringVar(&interval, "M", "0", "multicast renewal interval in seconds")
@@ -38,11 +39,14 @@ func main() {
 	}
 	source := &renewals{iface: iface, interval: renew}
 	handler := relay{source: source, idle: *idle}
+	if *adaptive && *batch == 0 {
+		log.Fatal("-adaptive requires a positive -batch interval")
+	}
 	if *batch != 0 {
 		if runtime.GOOS != "linux" || *batch < time.Millisecond || *batch > 100*time.Millisecond || *batch >= *idle {
 			log.Fatal("-batch requires Linux and a duration from 1ms to 100ms shorter than -idle")
 		}
-		handler.shared = &streams{period: *batch, active: make(map[netip.AddrPort]*stream)}
+		handler.shared = &streams{period: *batch, adaptive: *adaptive, active: make(map[netip.AddrPort]*stream)}
 	}
 	server := http.Server{
 		Addr:              *listen,

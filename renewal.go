@@ -45,12 +45,8 @@ func (r *renewals) listen(addr netip.AddrPort) (*net.UDPConn, func(), error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 	}
-	c, err := net.ListenMulticastUDP("udp4", r.iface, net.UDPAddrFromAddrPort(addr))
+	c, err := listenGroup(r.iface, addr)
 	if err != nil {
-		return nil, nil, err
-	}
-	if err := isolateGroup(c); err != nil {
-		c.Close()
 		return nil, nil, err
 	}
 	if r.interval == 0 {

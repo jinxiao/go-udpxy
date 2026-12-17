@@ -71,11 +71,11 @@ func TestNoSendfile(t *testing.T) {
 }
 
 func TestUnsubscribeReleasesQueuedFiles(t *testing.T) {
-	addr := netip.MustParseAddrPort("239.255.42.61:4567")
+	addr := streamKey{addr: netip.MustParseAddrPort("239.255.42.61:4567")}
 	for _, evicted := range []bool{false, true} {
 		ch := make(chan *block, 1)
 		h := &stream{viewers: map[chan *block]struct{}{ch: {}, make(chan *block): {}}}
-		p := &streams{active: map[netip.AddrPort]*stream{addr: h}}
+		p := &streams{active: map[streamKey]*stream{addr: h}}
 		f := stageBlock([]byte("pending"))
 		if f == nil {
 			t.Skip("memfd unavailable")

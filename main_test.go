@@ -15,7 +15,7 @@ func TestInvalidRequest(t *testing.T) {
 		method, path string
 		status       int
 	}{
-		{"GET", "/", 404}, {"POST", "/udp/239.1.1.1:5000", 405},
+		{"GET", "/rtp/127.0.0.1:8008", 400}, {"POST", "/rtp/239.3.1.129:8008", 405}, {"GET", "/", 404}, {"POST", "/udp/239.1.1.1:5000", 405},
 		{"GET", "/udp/127.0.0.1:80", 400}, {"GET", "/udp/localhost:80", 400},
 		{"GET", "/udp/239.1.2.3:0", 400}, {"GET", "/udp/239.1.2.3:65536", 400},
 		{"GET", "/udp/[ff02::1]:5000", 400}, {"GET", "/udp/239.1.2.3", 400},
@@ -33,6 +33,21 @@ func TestMulticast(t *testing.T) {
 }
 
 func testStream(t *testing.T, interval time.Duration, shared *streams) {
+	testPayload(t, interval, shared, "/udp/", "\x47\x00\xffstream", "\x47\x00\xffstream")
+}
+
+func TestRTPHTTP(t *testing.T) {
+	testRTPHTTP(t, nil)
+}
+
+func testRTPHTTP(t *testing.T, shared *streams) {
+	ts := string(testTS())
+	for _, route := range []string{"/rtp/", "/udp/"} {
+		testPayload(t, 0, shared, route, "\x80\x21"+string(make([]byte, 10))+ts, ts)
+	}
+}
+
+func testPayload(t *testing.T, interval time.Duration, shared *streams, route, packet, payload string) {
 	iface, err := net.InterfaceByName("lo")
 	if err != nil {
 		t.Skip("requires loopback device lo")
@@ -47,7 +62,7 @@ func testStream(t *testing.T, interval time.Duration, shared *streams) {
 	srv := httptest.NewServer(relay{shared: shared, source: &renewals{iface: iface, interval: interval}, idle: 500 * time.Millisecond})
 	defer srv.Close()
 	client := &http.Client{Timeout: 3 * time.Second}
-	url := srv.URL + "/udp/" + group
+	url := srv.URL + route + group
 	resp, err := client.Get(url)
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +81,7 @@ func testStream(t *testing.T, interval time.Duration, shared *streams) {
 		t.Fatal(err)
 	}
 	defer sender.Close()
-	const payload = "\x47\x00\xffstream"
+
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -77,7 +92,7 @@ func testStream(t *testing.T, interval time.Duration, shared *streams) {
 			case <-done:
 				return
 			case <-tick.C:
-				if _, err := sender.Write([]byte(payload)); err != nil {
+				if _, err := sender.Write([]byte(packet)); err != nil {
 					return
 				}
 			}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -12,7 +11,7 @@ import (
 	"time"
 )
 
-// A registry belongs to one receiving interface. Each address and port
+// A registry belongs to one receiving interface. Each route, address and port
 // has a single reader, independent of the number of HTTP clients.
 type streams struct {
 	sendfile bool
@@ -20,7 +19,7 @@ type streams struct {
 	sync.Mutex
 	period   time.Duration
 	adaptive bool
-	active   map[netip.AddrPort]*stream
+	active   map[streamKey]*stream
 }
 
 const blockSize = 256 << 10
@@ -55,13 +54,13 @@ type stream struct {
 	failed      bool
 }
 
-func (s relay) subscribe(addr netip.AddrPort) (*stream, chan *block, error) {
+func (s relay) subscribe(key streamKey) (*stream, chan *block, error) {
 	pool := s.shared
 	pool.Lock()
 	defer pool.Unlock()
-	h := pool.active[addr]
+	h := pool.active[key]
 	if h == nil {
-		c, closeSocket, err := s.source.open(addr, true)
+		c, closeSocket, err := s.source.open(key.addr, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -69,8 +68,8 @@ func (s relay) subscribe(addr netip.AddrPort) (*stream, chan *block, error) {
 		if pool.adaptive {
 			h.timer = openTimer()
 		}
-		pool.active[addr] = h
-		go s.pump(addr, h)
+		pool.active[key] = h
+		go s.pump(key, h)
 	}
 	ch := make(chan *block, 8)
 	h.viewers[ch] = struct{}{}
@@ -78,11 +77,11 @@ func (s relay) subscribe(addr netip.AddrPort) (*stream, chan *block, error) {
 }
 
 // Called with the registry locked. A stale reader must not close a replacement.
-func (p *streams) stop(addr netip.AddrPort, h *stream) {
-	if p.active[addr] != h {
+func (p *streams) stop(key streamKey, h *stream) {
+	if p.active[key] != h {
 		return
 	}
-	delete(p.active, addr)
+	delete(p.active, key)
 	close(h.done)
 	if h.timer != nil {
 		h.timer.Close()
@@ -94,8 +93,10 @@ func (p *streams) stop(addr netip.AddrPort, h *stream) {
 	}
 }
 
-func (s relay) pump(addr netip.AddrPort, h *stream) {
+func (s relay) pump(key streamKey, h *stream) {
 	p := s.shared
+	dec := decoder{explicit: key.rtp}
+	defer dec.report(key.addr)
 	period := p.period
 	if p.adaptive {
 		period = min(period, 10*time.Millisecond)
@@ -113,12 +114,12 @@ func (s relay) pump(addr netip.AddrPort, h *stream) {
 		total := 0
 		for {
 			b := blocks.Get().(*block)
-			n, err := drain(h.conn, b.buf[:])
+			n, err := drain(h.conn, b.buf[:], &dec)
 			if p.sendfile && n >= 32<<10 {
 				b.file = stageBlock(b.buf[:n])
 			}
 			p.Lock()
-			if p.active[addr] != h {
+			if p.active[key] != h {
 				if b.file != nil {
 					b.file.Close()
 				}
@@ -144,7 +145,7 @@ func (s relay) pump(addr netip.AddrPort, h *stream) {
 			}
 			if err != nil || len(h.viewers) == 0 || time.Since(last) >= s.idle {
 				h.failed = err != nil
-				p.stop(addr, h)
+				p.stop(key, h)
 				p.Unlock()
 				return
 			}
@@ -167,14 +168,14 @@ func (s relay) pump(addr netip.AddrPort, h *stream) {
 }
 
 // Release queued file references even when the viewer cancels or is evicted.
-func (p *streams) unsubscribe(addr netip.AddrPort, h *stream, ch chan *block) {
+func (p *streams) unsubscribe(key streamKey, h *stream, ch chan *block) {
 	p.Lock()
 	if _, ok := h.viewers[ch]; ok {
 		delete(h.viewers, ch)
 		close(ch)
 	}
 	if len(h.viewers) == 0 {
-		p.stop(addr, h)
+		p.stop(key, h)
 	}
 	p.Unlock()
 	for b := range ch {
@@ -182,13 +183,13 @@ func (p *streams) unsubscribe(addr netip.AddrPort, h *stream, ch chan *block) {
 	}
 }
 
-func (s relay) serveShared(w http.ResponseWriter, r *http.Request, addr netip.AddrPort) {
-	h, ch, err := s.subscribe(addr)
+func (s relay) serveShared(w http.ResponseWriter, r *http.Request, key streamKey) {
+	h, ch, err := s.subscribe(key)
 	if err != nil {
 		http.Error(w, "Could not join multicast group", 502)
 		return
 	}
-	defer s.shared.unsubscribe(addr, h, ch)
+	defer s.shared.unsubscribe(key, h, ch)
 	ctrl := http.NewResponseController(w)
 	var raw syscall.RawConn
 	started := false

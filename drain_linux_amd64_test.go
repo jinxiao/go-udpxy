@@ -39,11 +39,18 @@ func TestReceiveBatches(t *testing.T) {
 					size = 65507
 				}
 				payload := bytes.Repeat([]byte{byte(i + 1)}, size)
+				if i == batchWidth+3 {
+					payload = testTS()
+					want = append(want, payload...)
+					payload = append([]byte{0x80, 33, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, payload...)
+				} else {
+					want = append(want, payload...)
+				}
 				if _, err := sender.Write(payload); err != nil {
 					t.Fatal(err)
 				}
-				want = append(want, payload...)
 			}
+			var dec decoder
 			calls := 0
 			receive := func(fd uintptr, m *messages) (int, syscall.Errno) {
 				calls++
@@ -57,7 +64,7 @@ func TestReceiveBatches(t *testing.T) {
 			for i := 0; i < batchWidth+5; i++ {
 				var n int
 				var readErr error
-				if err := raw.Control(func(fd uintptr) { n, readErr = r.receive(fd, buf, receive) }); err != nil {
+				if err := raw.Control(func(fd uintptr) { n, readErr = r.receive(fd, buf, &dec, receive) }); err != nil {
 					t.Fatal(err)
 				}
 				if readErr != nil {

@@ -1,0 +1,97 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func TestInvalidRequest(t *testing.T) {
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{"GET", "/", 404}, {"POST", "/udp/239.1.1.1:5000", 405},
+		{"GET", "/udp/127.0.0.1:80", 400}, {"GET", "/udp/localhost:80", 400},
+		{"GET", "/udp/239.1.2.3:0", 400}, {"GET", "/udp/239.1.2.3:65536", 400},
+		{"GET", "/udp/[ff02::1]:5000", 400}, {"GET", "/udp/239.1.2.3", 400},
+	} {
+		w := httptest.NewRecorder()
+		relay{}.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+		if w.Code != tc.status {
+			t.Errorf("%s %s got %d, want %d", tc.method, tc.path, w.Code, tc.status)
+		}
+	}
+}
+
+func TestMulticast(t *testing.T) {
+	iface, err := net.InterfaceByName("lo")
+	if err != nil {
+		t.Skip("requires loopback device lo")
+	}
+	local := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	probe, err := net.ListenUDP("udp4", local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := fmt.Sprintf("239.255.42.99:%d", probe.LocalAddr().(*net.UDPAddr).Port)
+	probe.Close()
+	srv := httptest.NewServer(relay{iface, 500 * time.Millisecond})
+	defer srv.Close()
+	client := &http.Client{Timeout: 3 * time.Second}
+	url := srv.URL + "/udp/" + group
+	resp, err := client.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 504 {
+		t.Fatalf("idle stream returned %d", resp.StatusCode)
+	}
+
+	dst, err := net.ResolveUDPAddr("udp4", group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender, err := net.DialUDP("udp4", local, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	const payload = "\x47\x00\xffstream"
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+				if _, err := sender.Write([]byte(payload)); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	resp, err = client.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("stream returned %d", resp.StatusCode)
+	}
+	buf := make([]byte, 2*len(payload))
+	if _, err := io.ReadFull(resp.Body, buf); err != nil {
+		t.Fatal(err)
+	}
+	if string(buf) != payload+payload {
+		t.Fatalf("unexpected bytes %x", buf)
+	}
+}

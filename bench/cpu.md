@@ -126,3 +126,26 @@ For the checked-in results, run these commands from the project root.
 python3 bench/score.py --candidate offset bench/offset.csv
 python3 bench/score.py bench/cpu.csv
 ```
+
+## amd64 build sensitivity
+
+A [separate repeat](amd64.csv) of the 42.112 Mbps, eight-viewer case
+compared the portable binary with GOAMD64=v3 on the same EPYC VM. Use a
+host that exposes the full v3 instruction set for this optional check.
+
+```sh
+(cd "$project" && GOAMD64=v3 go build -o "$work/v3" .)
+compare --servers msd opt v3 --rate 4000
+```
+
+| Build | CPU ms/s | P99 ms |
+| --- | ---: | ---: |
+| msd_lite | 24.956 | 20.936 |
+| amd64 v1 | 19.619 | 18.985 |
+| amd64 v3 | 19.952 | 19.086 |
+
+All 1,152,000 deliveries passed. Both Go builds cleared 20% in this
+repeat, but the same portable build saved only 10.7% in the second sweep.
+The target is not stable across runs. The small difference between builds
+does not justify raising the instruction set requirement. Test both on
+an actual N100 before selecting a specialized build.

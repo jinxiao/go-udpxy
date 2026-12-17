@@ -88,5 +88,5 @@ func TestRenewalRestoresMemberships(t *testing.T) {
 }
 
 func TestHTTPAcrossRenewals(t *testing.T) {
-	testStream(t, 100*time.Millisecond)
+	testStream(t, 100*time.Millisecond, nil)
 }

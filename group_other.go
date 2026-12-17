@@ -9,10 +9,14 @@ import (
 )
 
 // Use the platform's native multicast delivery policy.
-func listenGroup(iface *net.Interface, addr netip.AddrPort) (*net.UDPConn, error) {
+func listenGroup(iface *net.Interface, addr netip.AddrPort, _ bool) (multicastSocket, error) {
 	return net.ListenMulticastUDP("udp4", iface, net.UDPAddrFromAddrPort(addr))
 }
 
-func membership(*net.UDPConn, *net.Interface, netip.Addr, bool) error {
+func membership(multicastSocket, *net.Interface, netip.Addr, bool) error {
 	return errors.New("multicast renewal requires Linux")
+}
+
+func drain(multicastSocket, []byte) (int, error) {
+	return 0, errors.New("shared batch mode requires Linux")
 }

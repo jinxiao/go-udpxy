@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -35,17 +36,30 @@ type renewals struct {
 	groups   map[netip.Addr]*subscription
 }
 
+type multicastSocket interface {
+	syscall.Conn
+	Close() error
+}
+
 type subscription struct {
-	sockets map[*net.UDPConn]struct{}
+	sockets map[multicastSocket]struct{}
 	timer   *time.Timer
 }
 
 func (r *renewals) listen(addr netip.AddrPort) (*net.UDPConn, func(), error) {
+	c, release, err := r.open(addr, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	return c.(*net.UDPConn), release, nil
+}
+
+func (r *renewals) open(addr netip.AddrPort, batch bool) (multicastSocket, func(), error) {
 	if r.interval != 0 {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 	}
-	c, err := listenGroup(r.iface, addr)
+	c, err := listenGroup(r.iface, addr, batch)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -58,7 +72,7 @@ func (r *renewals) listen(addr netip.AddrPort) (*net.UDPConn, func(), error) {
 	}
 	sub := r.groups[group]
 	if sub == nil {
-		sub = &subscription{sockets: make(map[*net.UDPConn]struct{})}
+		sub = &subscription{sockets: make(map[multicastSocket]struct{})}
 		r.groups[group] = sub
 		sub.timer = time.AfterFunc(r.interval, func() { r.refresh(group, sub) })
 	}

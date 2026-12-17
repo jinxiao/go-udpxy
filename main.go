@@ -15,7 +15,7 @@ import (
 func main() {
 	listen := flag.String("listen", "127.0.0.1:4022", "HTTP listen address")
 	device := flag.String("interface", "", "multicast interface name (default system route)")
-	idle := flag.Duration("idle", 30*time.Second, "maximum wait between UDP packets")
+	idle := flag.Duration("idle", 30*time.Second, "maximum wait for non-empty UDP data")
 	var interval string
 	flag.StringVar(&interval, "renew", "0", "Linux multicast renewal interval (e.g. 2m, 0 disables)")
 	flag.StringVar(&interval, "M", "0", "multicast renewal interval in seconds")
@@ -91,7 +91,8 @@ func (s relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for {
 		var n int
 		err := conn.SetReadDeadline(time.Now().Add(s.idle))
-		if err == nil {
+		// Empty datagrams carry no stream data. Keep the same deadline.
+		for err == nil && n == 0 {
 			n, err = conn.Read(buf)
 		}
 		if err != nil {
@@ -101,9 +102,6 @@ func (s relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "No multicast data received", 504)
 			}
 			return
-		}
-		if n == 0 {
-			continue
 		}
 		started = true
 		if err := control.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {

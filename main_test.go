@@ -29,6 +29,10 @@ func TestInvalidRequest(t *testing.T) {
 }
 
 func TestMulticast(t *testing.T) {
+	testStream(t, 0)
+}
+
+func testStream(t *testing.T, interval time.Duration) {
 	iface, err := net.InterfaceByName("lo")
 	if err != nil {
 		t.Skip("requires loopback device lo")
@@ -40,7 +44,7 @@ func TestMulticast(t *testing.T) {
 	}
 	group := fmt.Sprintf("239.255.42.99:%d", probe.LocalAddr().(*net.UDPAddr).Port)
 	probe.Close()
-	srv := httptest.NewServer(relay{source: &renewals{iface: iface}, idle: 500 * time.Millisecond})
+	srv := httptest.NewServer(relay{source: &renewals{iface: iface, interval: interval}, idle: 500 * time.Millisecond})
 	defer srv.Close()
 	client := &http.Client{Timeout: 3 * time.Second}
 	url := srv.URL + "/udp/" + group
@@ -88,10 +92,17 @@ func TestMulticast(t *testing.T) {
 		t.Fatalf("stream returned %d", resp.StatusCode)
 	}
 	buf := make([]byte, 2*len(payload))
-	if _, err := io.ReadFull(resp.Body, buf); err != nil {
-		t.Fatal(err)
-	}
-	if string(buf) != payload+payload {
-		t.Fatalf("unexpected bytes %x", buf)
+	// With renewal enabled, keep reading the same response across several cycles.
+	until := time.Now().Add(3 * interval)
+	for {
+		if _, err := io.ReadFull(resp.Body, buf); err != nil {
+			t.Fatal(err)
+		}
+		if string(buf) != payload+payload {
+			t.Fatalf("unexpected bytes %x", buf)
+		}
+		if !time.Now().Before(until) {
+			break
+		}
 	}
 }

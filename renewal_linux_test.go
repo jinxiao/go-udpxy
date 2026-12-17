@@ -86,3 +86,7 @@ func TestRenewalRestoresMemberships(t *testing.T) {
 		t.Fatal("subscription retained after last viewer disconnected")
 	}
 }
+
+func TestHTTPAcrossRenewals(t *testing.T) {
+	testStream(t, 100*time.Millisecond)
+}

@@ -39,6 +39,11 @@ mode. It works with membership renewal.
 ./go-udpxy -interface eth0 -batch 75ms -renew 2m
 ```
 
+On Linux x86-64, shared mode uses `recvmmsg` to read up to 16 datagrams
+per system call. Full-sized receive slots use about 1 MiB per concurrent
+drain and are pooled across channels. If the syscall is unavailable or
+blocked, the socket falls back to individual reads.
+
 The default `-batch 0` forwards each datagram immediately. A positive
 interval (1–100 ms, shorter than `-idle`) uses one UDP socket per group
 and port. Each tick drains queued packets into shared blocks. HTTP/1

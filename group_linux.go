@@ -48,7 +48,7 @@ func listenGroup(iface *net.Interface, addr netip.AddrPort, batch bool) (multica
 			return nil, err
 		}
 		keep = true
-		return file, nil
+		return &batchSocket{File: file}, nil
 	}
 	packet, err := net.FilePacketConn(file)
 	if err != nil {
@@ -83,33 +83,47 @@ func membership(c multicastSocket, iface *net.Interface, group netip.Addr, join 
 	return sockErr
 }
 
-// Drain the nonblocking socket without waking a goroutine per packet.
-// Always leave room for a full UDP datagram. Bound work even for empty packets.
+const (
+	datagramSize = 1 << 16
+	drainLimit   = 1024 // Bound work even for empty packets.
+)
+
+// Only the channel pump reads from this socket.
+type batchSocket struct {
+	*os.File
+	receiver
+}
+
 func drain(c multicastSocket, buf []byte) (int, error) {
 	raw, err := c.SyscallConn()
 	if err != nil {
 		return 0, err
 	}
-	total := 0
+	var total int
 	var readErr error
 	err = raw.Control(func(fd uintptr) {
-		for i := 0; i < 1024 && len(buf)-total >= 65536; i++ {
-			n, e := syscall.Read(int(fd), buf[total:])
-			if e == syscall.EAGAIN {
-				return
-			}
-			if e == syscall.EINTR {
-				continue
-			}
-			if e != nil {
-				readErr = e
-				return
-			}
-			total += n
-		}
+		total, readErr = c.(*batchSocket).read(fd, buf)
 	})
 	if err != nil {
-		return total, err
+		return 0, err
 	}
 	return total, readErr
+}
+
+func readSingle(fd uintptr, buf []byte) (int, error) {
+	total := 0
+	for i := 0; i < drainLimit && len(buf)-total >= datagramSize; i++ {
+		n, err := syscall.Read(int(fd), buf[total:])
+		switch err {
+		case nil:
+			total += n
+		case syscall.EAGAIN:
+			return total, nil
+		case syscall.EINTR:
+			continue
+		default:
+			return total, err
+		}
+	}
+	return total, nil
 }

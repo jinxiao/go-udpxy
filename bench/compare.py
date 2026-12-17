@@ -25,6 +25,9 @@ SERVERS = {
     'base': ['./base', *GO],
     'shared': ['./shared', *GO, '-batch', '75ms'],
 }
+DEFAULT_SERVERS = list(SERVERS)
+for binary in ("main", "offset", "opt", "v3"):
+    SERVERS[binary] = [f"./{binary}", *GO, "-batch", "75ms", "-adaptive", "-sendfile"]
 PACKET = (b'\x47\x01\x01\x10' + b'\xff' * 184) * 7
 
 
@@ -120,7 +123,7 @@ def run(name, viewers, seconds, rate):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cpu', type=int, default=min(os.sched_getaffinity(0)))
-    parser.add_argument('--servers', nargs='+', default=list(SERVERS), choices=SERVERS)
+    parser.add_argument('--servers', nargs='+', default=DEFAULT_SERVERS, choices=SERVERS)
     parser.add_argument('--viewers', type=int, nargs='+', default=[8])
     parser.add_argument('--seconds', type=int, default=5)
     parser.add_argument("--ts", type=int, default=7, choices=range(1,8))

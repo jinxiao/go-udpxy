@@ -1,5 +1,8 @@
 # Same-channel relay comparison
 
+See [the matched-latency CPU comparison](cpu.md) for the adaptive sendfile path,
+per-viewer delivery checks and Intel N100 test instructions.
+
 This Linux microbenchmark answers a narrow question. How much server CPU
 does it take to deliver the same raw multicast payload to eight local HTTP
 viewers, and how long do those bytes wait? It does not measure decoder

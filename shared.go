@@ -50,6 +50,7 @@ type stream struct {
 	conn        multicastSocket
 	closeSocket func()
 	done        chan struct{}
+	timer       *os.File
 	viewers     map[chan *block]struct{}
 	failed      bool
 }
@@ -65,6 +66,9 @@ func (s relay) subscribe(addr netip.AddrPort) (*stream, chan *block, error) {
 			return nil, nil, err
 		}
 		h = &stream{conn: c, closeSocket: closeSocket, done: make(chan struct{}), viewers: make(map[chan *block]struct{})}
+		if pool.adaptive {
+			h.timer = openTimer()
+		}
 		pool.active[addr] = h
 		go s.pump(addr, h)
 	}
@@ -80,6 +84,9 @@ func (p *streams) stop(addr netip.AddrPort, h *stream) {
 	}
 	delete(p.active, addr)
 	close(h.done)
+	if h.timer != nil {
+		h.timer.Close()
+	}
 	h.closeSocket()
 	for ch := range h.viewers {
 		delete(h.viewers, ch)
@@ -93,16 +100,15 @@ func (s relay) pump(addr netip.AddrPort, h *stream) {
 	if p.adaptive {
 		period = min(period, 10*time.Millisecond)
 	}
-	tick := time.NewTicker(period)
-	defer tick.Stop()
+	tick := batchClock{timer: h.timer}
+	tick.reset(period)
+	defer tick.stop()
 	last := time.Now()
 	sampled := last
 
 	for {
-		select {
-		case <-h.done:
+		if !tick.wait(h.done, period) {
 			return
-		case <-tick.C:
 		}
 		total := 0
 		for {
@@ -154,7 +160,7 @@ func (s relay) pump(addr netip.AddrPort, h *stream) {
 			sampled = now
 			if next != period {
 				period = next
-				tick.Reset(period)
+				tick.reset(period)
 			}
 		}
 	}

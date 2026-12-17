@@ -56,7 +56,9 @@ Use `-batch 75ms -adaptive` to set an upper bound instead of a fixed interval.
 Each channel targets about 96 KiB per batch based on its observed bitrate.
 The timer can shrink to 1 ms as bitrate increases. This favors lower latency
 at high bitrates and may increase CPU usage. Scheduling and network delays
-can still push end-to-end latency above the timer interval.
+can still push end-to-end latency above the timer interval. Adaptive mode
+uses one extra Linux timer descriptor per channel when available and falls
+back to a Go ticker if the kernel or sandbox prevents timer use.
 
 Larger intervals reduce wakeups but can add about one interval of latency.
 For fast channel changes, keep the default or start with a shorter interval.
@@ -69,8 +71,8 @@ for measured CPU, packet delivery and latency tradeoffs.
 Add `-sendfile` to a shared stream to stage blocks of at least 32 KiB
 once in an anonymous memory file. Plain HTTP/1 viewers can then use Linux
 `sendfile` with independent offsets on the same descriptor. Small blocks,
-other transports and systems without memfd use buffered writes. Each queued block may
-retain one additional descriptor and up to 256 KiB of staging memory.
+other transports and systems without memfd use buffered writes. Each queued
+block may retain one additional descriptor and up to 256 KiB of staging memory.
 Benchmark on your target host before enabling this option.
 
 ## Periodic multicast renewal on Linux

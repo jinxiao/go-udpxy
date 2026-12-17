@@ -3,23 +3,44 @@ package main
 import (
 	"net"
 	"net/netip"
+	"os"
 	"syscall"
 )
 
-// Linux otherwise delivers traffic for other groups sharing this port.
-func isolateGroup(c *net.UDPConn) error {
-	const ipMulticastAll = 49 // IP_MULTICAST_ALL in linux/in.h
-	raw, err := c.SyscallConn()
+// net.ListenMulticastUDP binds to 0.0.0.0 and also accepts unicast.
+// Bind to the group itself so Linux filters the destination before queuing.
+func listenGroup(iface *net.Interface, addr netip.AddrPort) (*net.UDPConn, error) {
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM|syscall.SOCK_NONBLOCK|syscall.SOCK_CLOEXEC, syscall.IPPROTO_UDP)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var sockErr error
-	if err := raw.Control(func(fd uintptr) {
-		sockErr = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, ipMulticastAll, 0)
-	}); err != nil {
-		return err
+	file := os.NewFile(uintptr(fd), "multicast")
+	defer file.Close()
+	// Allow multiple viewers of the same channel.
+	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
+		return nil, err
 	}
-	return sockErr
+	// Enforce membership on this socket and interface, including during renewal.
+	const ipMulticastAll = 49 // IP_MULTICAST_ALL in linux/in.h
+	if err := syscall.SetsockoptInt(fd, syscall.IPPROTO_IP, ipMulticastAll, 0); err != nil {
+		return nil, err
+	}
+	local := &syscall.SockaddrInet4{Addr: addr.Addr().As4(), Port: int(addr.Port())}
+	if err := syscall.Bind(fd, local); err != nil {
+		return nil, err
+	}
+
+	// FilePacketConn duplicates the descriptor for the Go network poller.
+	packet, err := net.FilePacketConn(file)
+	if err != nil {
+		return nil, err
+	}
+	c := packet.(*net.UDPConn)
+	if err := membership(c, iface, addr.Addr(), true); err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c, nil
 }
 
 func membership(c *net.UDPConn, iface *net.Interface, group netip.Addr, join bool) error {

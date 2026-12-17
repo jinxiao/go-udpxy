@@ -29,10 +29,10 @@ func TestInvalidRequest(t *testing.T) {
 }
 
 func TestMulticast(t *testing.T) {
-	testStream(t, 0)
+	testStream(t, 0, nil)
 }
 
-func testStream(t *testing.T, interval time.Duration) {
+func testStream(t *testing.T, interval time.Duration, shared *streams) {
 	iface, err := net.InterfaceByName("lo")
 	if err != nil {
 		t.Skip("requires loopback device lo")
@@ -44,7 +44,7 @@ func testStream(t *testing.T, interval time.Duration) {
 	}
 	group := fmt.Sprintf("239.255.42.99:%d", probe.LocalAddr().(*net.UDPAddr).Port)
 	probe.Close()
-	srv := httptest.NewServer(relay{source: &renewals{iface: iface, interval: interval}, idle: 500 * time.Millisecond})
+	srv := httptest.NewServer(relay{shared: shared, source: &renewals{iface: iface, interval: interval}, idle: 500 * time.Millisecond})
 	defer srv.Close()
 	client := &http.Client{Timeout: 3 * time.Second}
 	url := srv.URL + "/udp/" + group

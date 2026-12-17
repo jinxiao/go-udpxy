@@ -1,0 +1,80 @@
+package main
+
+import (
+	"bytes"
+	"net"
+	"net/netip"
+	"testing"
+	"time"
+)
+
+func TestSharedHTTPAcrossRenewals(t *testing.T) {
+	pool := &streams{period: 15 * time.Millisecond, active: make(map[netip.AddrPort]*stream)}
+	testStream(t, 100*time.Millisecond, pool)
+	pool.Lock()
+	defer pool.Unlock()
+	if len(pool.active) != 0 {
+		t.Fatal("last HTTP client left a shared receiver behind")
+	}
+}
+
+func TestSharedSlowViewer(t *testing.T) {
+	iface, err := net.InterfaceByName("lo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := &streams{period: 5 * time.Millisecond, active: make(map[netip.AddrPort]*stream)}
+	s := relay{source: &renewals{iface: iface}, idle: 2 * time.Second, shared: pool}
+	local := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	probe, err := net.ListenUDP("udp4", local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := netip.AddrPortFrom(netip.MustParseAddr("239.255.42.113"), probe.LocalAddr().(*net.UDPAddr).AddrPort().Port())
+	probe.Close()
+	h, slow, err := s.subscribe(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { pool.Lock(); defer pool.Unlock(); pool.stop(addr, h) }()
+	same, fast, err := s.subscribe(addr)
+	if err != nil || same != h {
+		t.Fatalf("did not reuse receiver: %v", err)
+	}
+	sender, err := net.DialUDP("udp4", local, net.UDPAddrFromAddrPort(addr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	// Never consume from slow. The other viewer must still receive full packets.
+	for i := 0; i < cap(slow)+3; i++ {
+		payload := bytes.Repeat([]byte{byte(i)}, 65507)
+		if _, err := sender.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case b := <-fast:
+			if b == nil || !bytes.Equal(b.buf[:b.n], payload) {
+				t.Fatalf("bad block %d", i)
+			}
+			b.release()
+		case <-time.After(time.Second):
+			t.Fatal("fast viewer stalled")
+		}
+	}
+	pool.Lock()
+	defer pool.Unlock()
+	if _, ok := h.viewers[slow]; ok || len(h.viewers) != 1 {
+		t.Fatal("expected only the fast viewer")
+	}
+	for i := 0; i < cap(slow); i++ {
+		b := <-slow
+		if b == nil || b.buf[0] != byte(i) {
+			t.Fatalf("reused queued block %d", i)
+		}
+		b.release()
+	}
+	if _, open := <-slow; open {
+		t.Fatal("slow viewer queue left open")
+	}
+}

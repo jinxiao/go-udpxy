@@ -20,7 +20,7 @@ Open this URL in a player such as VLC, or capture the stream with curl.
 curl http://127.0.0.1:4022/udp/239.1.2.3:5000 -o channel.ts
 ```
 
-Each GET joins one IPv4 multicast group and forwards UDP payloads in
+By default each GET joins one IPv4 multicast group and forwards UDP payloads in
 arrival order. HTTP returns 504 if no data arrives before the idle timeout.
 After streaming starts, an idle timeout ends the response. A client that
 blocks a write for 10 seconds is disconnected.
@@ -30,6 +30,28 @@ restrict access to trusted clients. Linux is the tested platform. This
 first version supports raw UDP only. RTP header removal, the udpxy
 status page and full CLI compatibility are outside its current scope.
 
+## Share a channel on Linux
+
+For multiple viewers watching the same channel, try the optional batching
+mode. It works with membership renewal.
+
+```sh
+./go-udpxy -interface eth0 -batch 75ms -renew 2m
+```
+
+The default `-batch 0` forwards each datagram immediately. A positive
+interval (1–100 ms, shorter than `-idle`) uses one UDP socket per group
+and port. Each tick drains queued packets into shared blocks. HTTP/1
+streams use close-delimited responses. Each viewer can queue eight blocks.
+A full queue stops new deliveries to that viewer while other viewers continue.
+The last viewer releases the socket. The idle timeout applies to the source
+and is checked on batch ticks.
+
+Larger intervals reduce wakeups but can add about one interval of latency.
+For fast channel changes, keep the default or start with a shorter interval.
+Linux may cap the requested 2 MiB receive buffer. Shorten the interval if
+bursts overflow the socket queue. See the [benchmark](bench/README.md)
+for measured CPU, packet delivery and latency tradeoffs.
 
 ## Periodic multicast renewal on Linux
 

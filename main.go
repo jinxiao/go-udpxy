@@ -14,6 +14,7 @@ import (
 )
 
 func main() {
+	sendfile := flag.Bool("sendfile", false, "use Linux sendfile for large shared HTTP blocks (requires -batch)")
 	listen := flag.String("listen", "127.0.0.1:4022", "HTTP listen address")
 	device := flag.String("interface", "", "multicast interface name (default system route)")
 	idle := flag.Duration("idle", 30*time.Second, "maximum wait for non-empty UDP data")
@@ -49,6 +50,12 @@ func main() {
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       time.Minute,
+	}
+	if *sendfile {
+		if handler.shared == nil {
+			log.Fatal("-sendfile requires -batch")
+		}
+		handler.shared.sendfile = true
 	}
 	log.Printf("Listening on %s", *listen)
 	log.Fatal(server.ListenAndServe())

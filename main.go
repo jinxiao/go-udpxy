@@ -51,6 +51,16 @@ type relay struct {
 }
 
 func (s relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength != 0 {
+		// net/http may drain an unread body after the handler returns. End
+		// body reads immediately without limiting the lifetime of valid streams.
+		if r.ProtoMajor == 1 {
+			w.Header().Set("Connection", "close")
+		}
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		http.Error(w, "Request bodies are not supported", http.StatusBadRequest)
+		return
+	}
 	target, ok := strings.CutPrefix(r.URL.Path, "/udp/")
 	if !ok {
 		http.NotFound(w, r)

@@ -3,6 +3,18 @@
 An independent Go implementation of the udpxy multicast-to-HTTP proxy.
 Licensed under the [MIT License](LICENSE).
 
+## Linux releases
+
+Download the x86_64 or arm64 archive and `checksums.txt` from
+[GitHub Releases](https://github.com/jinxiao/go-udpxy/releases/latest).
+Run `sha256sum --check --ignore-missing checksums.txt` in the download
+directory before extracting the archive. Both binaries use `CGO_ENABLED=0`.
+
+To publish a release, push a `vMAJOR.MINOR.PATCH` tag on a tested main
+commit. GoReleaser packages the two Linux binaries separately with the MIT
+license and README. Run `goreleaser release --snapshot --clean` locally to
+preview the archives in `dist/` without publishing.
+
 ## Stream a channel
 
 Build with Go 1.27.5 or later and run on a host that can receive the

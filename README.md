@@ -47,6 +47,12 @@ A full queue stops new deliveries to that viewer while other viewers continue.
 The last viewer releases the socket. The idle timeout applies to the source
 and is checked on batch ticks.
 
+Use `-batch 75ms -adaptive` to set an upper bound instead of a fixed interval.
+Each channel targets about 96 KiB per batch based on its observed bitrate.
+The timer can shrink to 1 ms as bitrate increases. This favors lower latency
+at high bitrates and may increase CPU usage. Scheduling and network delays
+can still push end-to-end latency above the timer interval.
+
 Larger intervals reduce wakeups but can add about one interval of latency.
 For fast channel changes, keep the default or start with a shorter interval.
 Linux may cap the requested 2 MiB receive buffer. Shorten the interval if

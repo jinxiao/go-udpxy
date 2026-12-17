@@ -1,0 +1,101 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"log"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"time"
+)
+
+func main() {
+	listen := flag.String("listen", "127.0.0.1:4022", "HTTP listen address")
+	device := flag.String("interface", "", "multicast interface name (default system route)")
+	idle := flag.Duration("idle", 30*time.Second, "maximum wait between UDP packets")
+	flag.Parse()
+	if *idle <= 0 {
+		log.Fatal("-idle must be positive")
+	}
+	var iface *net.Interface
+	if *device != "" {
+		var err error
+		iface, err = net.InterfaceByName(*device)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
+	server := http.Server{Addr: *listen, Handler: relay{iface, *idle}, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
+	log.Printf("Listening on %s", *listen)
+	log.Fatal(server.ListenAndServe())
+}
+
+type relay struct {
+	iface *net.Interface
+	idle  time.Duration
+}
+
+func (s relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	target, ok := strings.CutPrefix(r.URL.Path, "/udp/")
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		http.Error(w, "GET required", 405)
+		return
+	}
+	addr, err := netip.ParseAddrPort(target)
+	if err != nil || !addr.Addr().Is4() || !addr.Addr().IsMulticast() || addr.Port() == 0 {
+		http.Error(w, "Expected an IPv4 multicast group and port", 400)
+		return
+	}
+	conn, err := net.ListenMulticastUDP("udp4", s.iface, net.UDPAddrFromAddrPort(addr))
+	if err != nil {
+		http.Error(w, "Could not join multicast group", 502)
+		return
+	}
+	defer conn.Close()
+	if err := isolateGroup(conn); err != nil {
+		http.Error(w, "Cannot isolate multicast group", 502)
+		return
+	}
+	defer context.AfterFunc(r.Context(), func() { conn.Close() })()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	control := http.NewResponseController(w)
+	buf := make([]byte, 65535)
+	started := false
+	for {
+		if err := conn.SetReadDeadline(time.Now().Add(s.idle)); err != nil {
+			return
+		}
+		n, err := conn.Read(buf)
+		if err != nil {
+			if !started && !errors.Is(err, net.ErrClosed) {
+				http.Error(w, "No multicast data received", 504)
+			}
+			return
+		}
+		if n == 0 {
+			continue
+		}
+		started = true
+		if err := control.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			return
+		}
+		if _, err := w.Write(buf[:n]); err != nil {
+			return
+		}
+		if err := control.Flush(); err != nil {
+			return
+		}
+		if err := control.SetWriteDeadline(time.Time{}); err != nil {
+			return
+		}
+	}
+}

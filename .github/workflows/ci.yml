@@ -1,0 +1,51 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  issue:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check linked issue
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          number=$(printf '%s\n' "$BODY" | tr -d '\r' | sed -nE 's/^Closes #([1-9][0-9]*)$/\1/p' | head -1)
+          if [ -z "$number" ]; then
+            echo 'Add a line such as Closes #123 to the PR description.'
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/issues/$number" --jq '.pull_request == null' | grep -Fx true
+
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+          cache: false
+      - run: test -z "$(gofmt -l .)"
+      - run: go mod verify
+      - name: Check Go packages
+        run: |
+          packages=$(go list ./...)
+          if [ -z "$packages" ]; then
+            echo "No packages in the bootstrap module."
+            exit 0
+          fi
+          go vet ./...
+          go test -race ./...
+          go build ./...

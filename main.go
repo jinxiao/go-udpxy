@@ -16,26 +16,38 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:4022", "HTTP listen address")
 	device := flag.String("interface", "", "multicast interface name (default system route)")
 	idle := flag.Duration("idle", 30*time.Second, "maximum wait between UDP packets")
+	var interval string
+	flag.StringVar(&interval, "renew", "0", "Linux multicast renewal interval (e.g. 2m, 0 disables)")
+	flag.StringVar(&interval, "M", "0", "multicast renewal interval in seconds")
 	flag.Parse()
+	renew, err := parseRenewal(interval)
+	if err != nil {
+		log.Fatal(err)
+	}
 	if *idle <= 0 {
 		log.Fatal("-idle must be positive")
 	}
 	var iface *net.Interface
 	if *device != "" {
-		var err error
 		iface, err = net.InterfaceByName(*device)
 		if err != nil {
 			log.Fatal(err)
 		}
 	}
-	server := http.Server{Addr: *listen, Handler: relay{iface, *idle}, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
+	source := &renewals{iface: iface, interval: renew}
+	server := http.Server{
+		Addr:              *listen,
+		Handler:           relay{source: source, idle: *idle},
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       time.Minute,
+	}
 	log.Printf("Listening on %s", *listen)
 	log.Fatal(server.ListenAndServe())
 }
 
 type relay struct {
-	iface *net.Interface
-	idle  time.Duration
+	source *renewals
+	idle   time.Duration
 }
 
 func (s relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -54,29 +66,28 @@ func (s relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Expected an IPv4 multicast group and port", 400)
 		return
 	}
-	conn, err := net.ListenMulticastUDP("udp4", s.iface, net.UDPAddrFromAddrPort(addr))
+	conn, closeStream, err := s.source.listen(addr)
 	if err != nil {
 		http.Error(w, "Could not join multicast group", 502)
 		return
 	}
-	defer conn.Close()
-	if err := isolateGroup(conn); err != nil {
-		http.Error(w, "Cannot isolate multicast group", 502)
-		return
-	}
-	defer context.AfterFunc(r.Context(), func() { conn.Close() })()
+	defer closeStream()
+	defer context.AfterFunc(r.Context(), closeStream)()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	control := http.NewResponseController(w)
 	buf := make([]byte, 65535)
 	started := false
 	for {
-		if err := conn.SetReadDeadline(time.Now().Add(s.idle)); err != nil {
-			return
+		var n int
+		err := conn.SetReadDeadline(time.Now().Add(s.idle))
+		if err == nil {
+			n, err = conn.Read(buf)
 		}
-		n, err := conn.Read(buf)
 		if err != nil {
-			if !started && !errors.Is(err, net.ErrClosed) {
+			if !started && errors.Is(err, net.ErrClosed) && r.Context().Err() == nil {
+				http.Error(w, "Multicast renewal failed", 502)
+			} else if !started && !errors.Is(err, net.ErrClosed) {
 				http.Error(w, "No multicast data received", 504)
 			}
 			return

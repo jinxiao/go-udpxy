@@ -2,6 +2,11 @@
 
 package main
 
-import "os"
+import (
+	"os"
+	"syscall"
+)
 
 func stageBlock([]byte) *os.File { return nil }
+
+func (*block) sendTo(syscall.RawConn) (bool, error) { return false, nil }

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
+	"time"
 )
 
 // Use the platform's native multicast delivery policy.
@@ -20,3 +22,6 @@ func membership(multicastSocket, *net.Interface, netip.Addr, bool) error {
 func drain(multicastSocket, []byte) (int, error) {
 	return 0, errors.New("shared batch mode requires Linux")
 }
+
+func openTimer() *os.File                   { return nil }
+func armTimer(*os.File, time.Duration) bool { return false }

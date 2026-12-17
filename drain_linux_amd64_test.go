@@ -1,0 +1,82 @@
+package main
+
+import (
+	"bytes"
+	"net"
+	"syscall"
+	"testing"
+)
+
+func TestReceiveBatches(t *testing.T) {
+	for _, denial := range []syscall.Errno{0, syscall.ENOSYS, syscall.EPERM, syscall.EACCES} {
+		t.Run(denial.Error(), func(t *testing.T) {
+			local := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+			c, err := net.ListenUDP("udp4", local)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			raw, err := c.SyscallConn()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sender, err := net.DialUDP("udp4", local, c.LocalAddr().(*net.UDPAddr))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sender.Close()
+			var want, got []byte
+			// Cross a message batch, then a destination block. The maximum-size
+			// datagram and its successor must both survive the block boundary.
+			for i := 0; i < batchWidth+4; i++ {
+				size := 1316
+				switch i {
+				case 1, batchWidth:
+					size = 0
+				case 2:
+					size = 188
+				case batchWidth + 2:
+					size = 65507
+				}
+				payload := bytes.Repeat([]byte{byte(i + 1)}, size)
+				if _, err := sender.Write(payload); err != nil {
+					t.Fatal(err)
+				}
+				want = append(want, payload...)
+			}
+			calls := 0
+			receive := func(fd uintptr, m *messages) (int, syscall.Errno) {
+				calls++
+				if denial != 0 {
+					return 0, denial
+				}
+				return recvmmsg(fd, m)
+			}
+			var r receiver
+			buf := make([]byte, datagramSize)
+			for i := 0; i < batchWidth+5; i++ {
+				var n int
+				var readErr error
+				if err := raw.Control(func(fd uintptr) { n, readErr = r.receive(fd, buf, receive) }); err != nil {
+					t.Fatal(err)
+				}
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				if n == 0 {
+					break
+				}
+				got = append(got, buf[:n]...)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("wrong packet data, got %d bytes, want %d", len(got), len(want))
+			}
+			if denial != 0 && calls != 1 {
+				t.Fatalf("denied syscall attempted %d times", calls)
+			}
+			if denial == 0 && calls > 5 {
+				t.Fatalf("expected batched receives, got %d calls", calls)
+			}
+		})
+	}
+}

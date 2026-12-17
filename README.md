@@ -31,6 +31,38 @@ first version supports raw UDP only. RTP header removal, the udpxy
 status page and full CLI compatibility are outside its current scope.
 
 
+## Periodic multicast renewal on Linux
+
+If a channel starts normally but consistently stops after several minutes,
+try renewing the multicast membership before the usual cutoff. For example,
+if playback stops after four minutes, try two minutes first.
+
+```sh
+./go-udpxy -interface eth0 -renew 2m
+# Equivalent udpxy-style option
+./go-udpxy -interface eth0 -M 120
+```
+
+Use the IPTV-facing interface. Both flags accept seconds or a Go duration.
+The default is zero (disabled), and the minimum positive interval is one
+second. Non-Linux builds reject nonzero intervals. The relay leaves and
+rejoins each group across all its viewers and ports on that interface,
+keeping the HTTP connections open. Renewal does not reset the UDP idle
+timeout. A failed rejoin closes the affected stream and logs the error.
+
+A leave/join can briefly lose packets. Other processes subscribed to the
+same group may prevent a fresh IGMP report. Check for IGMP queries and
+reports on the IPTV interface with `tcpdump -ni eth0 igmp`, and compare
+playback with renewal off and on for several cutoff periods. Check firewall
+rules and IGMP snooping if reports are missing. This option does not renew
+DHCP leases or IPTV authentication.
+
+The [Beijing Unicom setup notes](https://github.com/wuwentao/bj-unicom-iptv/blob/main/iptv.md)
+list [udpxy’s optional -M setting](https://github.com/pcherenkov/udpxy/blob/master/chipmunk/doc/en/udpxy.1).
+A [separate field report](https://github.com/immortalwrt/immortalwrt/issues/971)
+describes success with 120 seconds. No provider-wide interval has been
+verified for Beijing Unicom.
+
 ## Development
 
 Use the latest stable Go release (see [go.mod](go.mod)). Run these checks before submitting changes.

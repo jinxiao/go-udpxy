@@ -40,7 +40,7 @@ func TestMulticast(t *testing.T) {
 	}
 	group := fmt.Sprintf("239.255.42.99:%d", probe.LocalAddr().(*net.UDPAddr).Port)
 	probe.Close()
-	srv := httptest.NewServer(relay{iface, 500 * time.Millisecond})
+	srv := httptest.NewServer(relay{source: &renewals{iface: iface}, idle: 500 * time.Millisecond})
 	defer srv.Close()
 	client := &http.Client{Timeout: 3 * time.Second}
 	url := srv.URL + "/udp/" + group

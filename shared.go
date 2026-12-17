@@ -1,13 +1,14 @@
 package main
 
 import (
-	"io"
+	"context"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
-	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -183,6 +184,7 @@ func (s relay) serveShared(w http.ResponseWriter, r *http.Request, addr netip.Ad
 	}
 	defer s.shared.unsubscribe(addr, h, ch)
 	ctrl := http.NewResponseController(w)
+	var raw syscall.RawConn
 	started := false
 	for {
 		select {
@@ -205,11 +207,12 @@ func (s relay) serveShared(w http.ResponseWriter, r *http.Request, addr netip.Ad
 				if r.ProtoMajor == 1 {
 					w.Header().Set("Transfer-Encoding", "identity")
 				}
+				raw = streamSocket(w, r)
 				started = true
 			}
 			err := ctrl.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err == nil {
-				err = data.writeTo(w, r.ProtoMajor == 1)
+				err = data.writeTo(w, ctrl, raw)
 			}
 			data.release()
 			if err != nil {
@@ -225,15 +228,35 @@ func (s relay) serveShared(w http.ResponseWriter, r *http.Request, addr netip.Ad
 	}
 }
 
-// Reopening gives each concurrent reader its own offset. The HTTP server
-// can send the file directly on a plain, close-delimited TCP response.
-// Never replay a partially transmitted block after a write error.
-func (b *block) writeTo(w http.ResponseWriter, plain bool) error {
-	if plain && b.file != nil {
-		f, err := os.Open("/proc/self/fd/" + strconv.FormatUint(uint64(b.file.Fd()), 10))
-		if err == nil {
-			defer f.Close()
-			_, err = io.CopyN(w, f, int64(b.n))
+type tcpKey struct{}
+
+// Only the plain TCP server with sendfile enabled installs this hook.
+func withTCP(ctx context.Context, conn net.Conn) context.Context {
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		if raw, err := tcp.SyscallConn(); err == nil {
+			return context.WithValue(ctx, tcpKey{}, raw)
+		}
+	}
+	return ctx
+}
+
+// Raw writes require an unencoded, close-delimited HTTP/1 stream.
+func streamSocket(w http.ResponseWriter, r *http.Request) syscall.RawConn {
+	h := w.Header()
+	if r.Method != http.MethodGet || r.ProtoMajor != 1 || r.TLS != nil || h.Get("Transfer-Encoding") != "identity" || h.Get("Content-Length") != "" || h.Get("Content-Encoding") != "" {
+		return nil
+	}
+	raw, _ := r.Context().Value(tcpKey{}).(syscall.RawConn)
+	return raw
+}
+
+func (b *block) writeTo(w http.ResponseWriter, ctrl *http.ResponseController, raw syscall.RawConn) error {
+	if raw != nil && b.file != nil {
+		// Commit headers and flush any buffered body before bypassing net/http.
+		if err := ctrl.Flush(); err != nil {
+			return err
+		}
+		if handled, err := b.sendTo(raw); handled {
 			return err
 		}
 	}

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"io"
 	"os"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -19,4 +21,42 @@ func stageBlock(data []byte) *os.File {
 		return nil
 	}
 	return f
+}
+
+// Each viewer advances its own offset while the block reference keeps the
+// shared memfd open. Never fall back after transmitting part of the block.
+func (b *block) sendTo(raw syscall.RawConn) (bool, error) {
+	file := int(b.file.Fd())
+	var offset int64
+	var sendErr error
+	err := raw.Write(func(fd uintptr) bool {
+		for offset < int64(b.n) {
+			n, err := unix.Sendfile(int(fd), file, &offset, b.n-int(offset))
+			switch err {
+			case unix.EINTR:
+				continue
+			case unix.EAGAIN:
+				return false // netpoll waits using the HTTP write deadline
+			case nil:
+				if n > 0 {
+					continue
+				}
+				sendErr = io.ErrUnexpectedEOF
+			default:
+				sendErr = err
+			}
+			return true
+		}
+		return true
+	})
+	if err != nil {
+		return true, err
+	}
+	if offset == 0 {
+		switch sendErr {
+		case unix.ENOSYS, unix.EINVAL, unix.EOPNOTSUPP, unix.EPERM, unix.EXDEV:
+			return false, nil
+		}
+	}
+	return true, sendErr
 }

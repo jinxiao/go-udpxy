@@ -68,8 +68,8 @@ for measured CPU, packet delivery and latency tradeoffs.
 
 Add `-sendfile` to a shared stream to stage blocks of at least 32 KiB
 once in an anonymous memory file. Plain HTTP/1 viewers can then use Linux
-`sendfile` with independent offsets. Small blocks and systems without memfd
-or access to /proc/self/fd use buffered writes. Each queued block may
+`sendfile` with independent offsets on the same descriptor. Small blocks,
+other transports and systems without memfd use buffered writes. Each queued block may
 retain one additional descriptor and up to 256 KiB of staging memory.
 Benchmark on your target host before enabling this option.
 

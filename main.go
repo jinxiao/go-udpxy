@@ -60,6 +60,7 @@ func main() {
 			log.Fatal("-sendfile requires -batch")
 		}
 		handler.shared.sendfile = true
+		server.ConnContext = withTCP
 	}
 	log.Printf("Listening on %s", *listen)
 	log.Fatal(server.ListenAndServe())

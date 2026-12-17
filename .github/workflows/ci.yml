@@ -43,8 +43,8 @@ jobs:
         run: |
           packages=$(go list ./...)
           if [ -z "$packages" ]; then
-            echo "No packages in the bootstrap module."
-            exit 0
+            echo "::error::No buildable Go packages found in this module."
+            exit 1
           fi
           go vet ./...
           go test -race ./...

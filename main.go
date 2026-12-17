@@ -47,7 +47,7 @@ func main() {
 		if runtime.GOOS != "linux" || *batch < time.Millisecond || *batch > 100*time.Millisecond || *batch >= *idle {
 			log.Fatal("-batch requires Linux and a duration from 1ms to 100ms shorter than -idle")
 		}
-		handler.shared = &streams{period: *batch, adaptive: *adaptive, active: make(map[netip.AddrPort]*stream)}
+		handler.shared = &streams{period: *batch, adaptive: *adaptive, active: make(map[streamKey]*stream)}
 	}
 	server := http.Server{
 		Addr:              *listen,
@@ -83,11 +83,16 @@ func (s relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Request bodies are not supported", http.StatusBadRequest)
 		return
 	}
-	target, ok := strings.CutPrefix(r.URL.Path, "/udp/")
-	if !ok {
-		http.NotFound(w, r)
-		return
+	target, rtp := strings.CutPrefix(r.URL.Path, "/rtp/")
+	if !rtp {
+		var ok bool
+		target, ok = strings.CutPrefix(r.URL.Path, "/udp/")
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
 	}
+	target = strings.TrimPrefix(target, "@")
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
 		http.Error(w, "GET required", 405)
@@ -99,7 +104,7 @@ func (s relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.shared != nil {
-		s.serveShared(w, r, addr)
+		s.serveShared(w, r, streamKey{addr: addr, rtp: rtp})
 		return
 	}
 	conn, closeStream, err := s.source.listen(addr)
@@ -113,13 +118,19 @@ func (s relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	control := http.NewResponseController(w)
 	buf := make([]byte, 65535)
+	dec := decoder{explicit: rtp}
+	defer dec.report(addr)
 	started := false
 	for {
-		var n int
+		var payload []byte
 		err := conn.SetReadDeadline(time.Now().Add(s.idle))
-		// Empty datagrams carry no stream data. Keep the same deadline.
-		for err == nil && n == 0 {
+		// Discarded datagrams must not extend the idle deadline.
+		for err == nil && len(payload) == 0 {
+			var n int
 			n, err = conn.Read(buf)
+			if err == nil {
+				payload = dec.payload(buf[:n])
+			}
 		}
 		if err != nil {
 			if !started && errors.Is(err, net.ErrClosed) && r.Context().Err() == nil {
@@ -133,7 +144,7 @@ func (s relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err := control.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
 			return
 		}
-		if _, err := w.Write(buf[:n]); err != nil {
+		if _, err := w.Write(payload); err != nil {
 			return
 		}
 		if err := control.Flush(); err != nil {

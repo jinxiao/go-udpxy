@@ -9,7 +9,7 @@ import (
 )
 
 func TestSharedHTTPAcrossRenewals(t *testing.T) {
-	pool := &streams{period: 15 * time.Millisecond, active: make(map[netip.AddrPort]*stream)}
+	pool := &streams{period: 15 * time.Millisecond, active: make(map[streamKey]*stream)}
 	testStream(t, 100*time.Millisecond, pool)
 	pool.Lock()
 	defer pool.Unlock()
@@ -23,7 +23,7 @@ func TestSharedSlowViewer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := &streams{period: 5 * time.Millisecond, active: make(map[netip.AddrPort]*stream)}
+	pool := &streams{period: 5 * time.Millisecond, active: make(map[streamKey]*stream)}
 	s := relay{source: &renewals{iface: iface}, idle: 2 * time.Second, shared: pool}
 	local := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
 	probe, err := net.ListenUDP("udp4", local)
@@ -32,12 +32,13 @@ func TestSharedSlowViewer(t *testing.T) {
 	}
 	addr := netip.AddrPortFrom(netip.MustParseAddr("239.255.42.113"), probe.LocalAddr().(*net.UDPAddr).AddrPort().Port())
 	probe.Close()
-	h, slow, err := s.subscribe(addr)
+	key := streamKey{addr: addr}
+	h, slow, err := s.subscribe(key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { pool.Lock(); defer pool.Unlock(); pool.stop(addr, h) }()
-	same, fast, err := s.subscribe(addr)
+	defer func() { pool.Lock(); defer pool.Unlock(); pool.stop(key, h) }()
+	same, fast, err := s.subscribe(key)
 	if err != nil || same != h {
 		t.Fatalf("did not reuse receiver: %v", err)
 	}
@@ -77,4 +78,8 @@ func TestSharedSlowViewer(t *testing.T) {
 	if _, open := <-slow; open {
 		t.Fatal("slow viewer queue left open")
 	}
+}
+
+func TestSharedRTPHTTP(t *testing.T) {
+	testRTPHTTP(t, &streams{period: 25 * time.Millisecond, adaptive: true, active: make(map[streamKey]*stream)})
 }

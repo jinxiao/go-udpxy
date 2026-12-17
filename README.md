@@ -32,15 +32,34 @@ Open this URL in a player such as VLC, or capture the stream with curl.
 curl http://127.0.0.1:4022/udp/239.1.2.3:5000 -o channel.ts
 ```
 
-By default each GET joins one IPv4 multicast group and forwards UDP payloads in
-arrival order. HTTP returns 504 if no data arrives before the idle timeout.
+For an IPTV entry such as `rtp://239.3.1.129:8008`, open
+`http://127.0.0.1:4022/rtp/239.3.1.129:8008`. To convert an M3U file,
+replace the loopback address below with the relay address reachable by
+your player. Run the relay on a host with access to the multicast VLAN.
+
+```sh
+sed -E 's|^rtp://@?|http://127.0.0.1:4022/rtp/|; s|^udp://@?|http://127.0.0.1:4022/udp/|' channels.m3u > relay.m3u
+```
+
+- `/rtp/` extracts MPEG-TS from RTP v2 payload type 33 or dynamic types
+  96–127. It checks the sync byte every 188 bytes and removes CSRCs,
+  extensions and padding. Plain MPEG-TS is accepted before RTP detection
+  for mislabeled channels. Invalid packets do not reset the idle timeout.
+- `/udp/` forwards raw datagrams until it detects the same RTP format.
+  After detection both routes discard malformed or non-TS datagrams.
+  Both accept an optional `@` before the group address.
+
+The relay forwards payloads in arrival order without jitter buffering or
+retransmission. At stream close it logs sequence gaps and late or duplicate
+RTP packets if observed. Gaps may include packets that arrived later.
+
+By default each GET joins one IPv4 multicast group. HTTP returns 504 if
+no usable data arrives before the idle timeout.
 After streaming starts, an idle timeout ends the response. A client that
 blocks a write for 10 seconds is disconnected.
 
 The server has no authentication. Keep the default loopback listener or
-restrict access to trusted clients. Linux is the tested platform. This
-first version supports raw UDP only. RTP header removal, the udpxy
-status page and full CLI compatibility are outside its current scope.
+restrict access to trusted clients. Linux is the tested platform.
 
 ## Share a channel on Linux
 
@@ -57,8 +76,8 @@ drain and are pooled across channels. If the syscall is unavailable or
 blocked, the socket falls back to individual reads.
 
 The default `-batch 0` forwards each datagram immediately. A positive
-interval (1–100 ms, shorter than `-idle`) uses one UDP socket per group
-and port. Each tick drains queued packets into shared blocks. HTTP/1
+interval (1–100 ms, shorter than `-idle`) uses one UDP socket per route,
+group and port. Each tick drains queued packets into shared blocks. HTTP/1
 streams use close-delimited responses. Each viewer can queue eight blocks.
 A full queue stops new deliveries to that viewer while other viewers continue.
 The last viewer releases the socket. The idle timeout applies to the source

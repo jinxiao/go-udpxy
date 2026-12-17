@@ -94,7 +94,7 @@ type batchSocket struct {
 	receiver
 }
 
-func drain(c multicastSocket, buf []byte) (int, error) {
+func drain(c multicastSocket, buf []byte, dec *decoder) (int, error) {
 	raw, err := c.SyscallConn()
 	if err != nil {
 		return 0, err
@@ -102,7 +102,7 @@ func drain(c multicastSocket, buf []byte) (int, error) {
 	var total int
 	var readErr error
 	err = raw.Control(func(fd uintptr) {
-		total, readErr = c.(*batchSocket).read(fd, buf)
+		total, readErr = c.(*batchSocket).read(fd, buf, dec)
 	})
 	if err != nil {
 		return 0, err
@@ -110,13 +110,17 @@ func drain(c multicastSocket, buf []byte) (int, error) {
 	return total, readErr
 }
 
-func readSingle(fd uintptr, buf []byte) (int, error) {
+func readSingle(fd uintptr, buf []byte, dec *decoder) (int, error) {
 	total := 0
 	for i := 0; i < drainLimit && len(buf)-total >= datagramSize; i++ {
 		n, err := syscall.Read(int(fd), buf[total:])
 		switch err {
 		case nil:
-			total += n
+			payload := dec.payload(buf[total : total+n])
+			if len(payload) != n {
+				copy(buf[total:], payload)
+			}
+			total += len(payload)
 		case syscall.EAGAIN:
 			return total, nil
 		case syscall.EINTR:

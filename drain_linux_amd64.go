@@ -42,13 +42,13 @@ type receiver struct {
 	next, count int
 }
 
-func (r *receiver) read(fd uintptr, buf []byte) (int, error) {
-	return r.receive(fd, buf, recvmmsg)
+func (r *receiver) read(fd uintptr, buf []byte, dec *decoder) (int, error) {
+	return r.receive(fd, buf, dec, recvmmsg)
 }
 
-func (r *receiver) receive(fd uintptr, buf []byte, recv func(uintptr, *messages) (int, syscall.Errno)) (int, error) {
+func (r *receiver) receive(fd uintptr, buf []byte, dec *decoder, recv func(uintptr, *messages) (int, syscall.Errno)) (int, error) {
 	if r.single {
-		return readSingle(fd, buf)
+		return readSingle(fd, buf, dec)
 	}
 	m := r.pending
 	if m == nil {
@@ -72,7 +72,7 @@ func (r *receiver) receive(fd uintptr, buf []byte, recv func(uintptr, *messages)
 			case syscall.ENOSYS, syscall.EPERM, syscall.EACCES:
 				// Older kernels or sandbox rules can disable recvmmsg.
 				r.single = true
-				extra, e := readSingle(fd, buf[total:])
+				extra, e := readSingle(fd, buf[total:], dec)
 				return total + extra, e
 			case 0:
 				if n == 0 {
@@ -90,7 +90,7 @@ func (r *receiver) receive(fd uintptr, buf []byte, recv func(uintptr, *messages)
 				r.pending = m
 				return total, nil
 			}
-			total += copy(buf[total:], m.data[r.next][:size])
+			total += copy(buf[total:], dec.payload(m.data[r.next][:size]))
 			r.next++
 		}
 	}

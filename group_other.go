@@ -19,7 +19,7 @@ func membership(multicastSocket, *net.Interface, netip.Addr, bool) error {
 	return errors.New("multicast renewal requires Linux")
 }
 
-func drain(multicastSocket, []byte) (int, error) {
+func drain(multicastSocket, []byte, *decoder) (int, error) {
 	return 0, errors.New("shared batch mode requires Linux")
 }
 

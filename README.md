@@ -80,7 +80,7 @@ interval (1–100 ms, shorter than `-idle`) uses one UDP socket per route,
 group and port. Each tick drains queued packets into shared blocks. HTTP/1
 streams use close-delimited responses. Each viewer can queue eight blocks.
 A full queue stops new deliveries to that viewer while other viewers continue.
-The last viewer releases the socket. The idle timeout applies to the source
+The last viewer releases the socket unless the channel is prejoined. The idle timeout applies to the source
 and is checked on batch ticks.
 
 Use `-batch 75ms -adaptive` to set an upper bound instead of a fixed interval.
@@ -92,10 +92,46 @@ uses one extra Linux timer descriptor per channel when available and falls
 back to a Go ticker if the kernel or sandbox prevents timer use.
 
 Larger intervals reduce wakeups but can add about one interval of latency.
-For fast channel changes, keep the default or start with a shorter interval.
+New shared receivers check for initial packets every 2 ms or sooner for
+the first 20 ms, then at most every 10 ms for the rest of the first
+250 ms. The first payload ends this startup phase.
 Linux may cap the requested 2 MiB receive buffer. Shorten the interval if
 bursts overflow the socket queue. See the [benchmark](bench/README.md)
 for measured CPU, packet delivery and latency tradeoffs.
+
+### Open favorite channels faster
+
+Getting the first HTTP bytes can take milliseconds while the player still
+waits seconds for a keyframe. For a few frequently watched channels, use
+`-prejoin` to receive them continuously and send a short burst of recent
+data when a viewer connects. For example, to serve CCTV-1 over `/rtp/`:
+
+```sh
+./go-udpxy -interface eth0 -batch 75ms -adaptive -sendfile -renew 2m \
+  -prejoin rtp://239.3.1.129:8008 -prebuffer 2500ms
+```
+
+Open `http://127.0.0.1:4022/rtp/239.3.1.129:8008` after the buffer fills.
+Use the same route as the playlist. A `udp://` favorite serves `/udp/`.
+Repeat `-prejoin` for additional groups. It requires a positive `-batch`.
+The default is no prejoined channels.
+
+- Each favorite consumes its full incoming bitrate even without viewers.
+  Start with one and check your provider's simultaneous multicast limit.
+  A stopped receiver retries after two seconds.
+- `-prebuffer` defaults to 2.5 seconds and can add that much playback lag.
+  Choose a window slightly longer than the keyframe interval. Set it to
+  zero to keep membership without replay. The relay does not create or
+  detect keyframes. A cold source or a player with a large buffer can
+  still take seconds to show a picture.
+- History holds up to 128 shared blocks per favorite, at most 32 MiB of
+  payload storage plus up to 128 staged files with `-sendfile`. High rates
+  or short batch intervals can reduce the available window. A gap over
+  500 ms clears history. Viewers can temporarily retain older blocks while
+  consuming the burst. The live queue returns to eight blocks after catch-up.
+
+See the [first-frame benchmark](bench/README.md#channel-startup) to compare
+the first byte and the first decoded picture on your hardware.
 
 ### Optional Linux sendfile
 

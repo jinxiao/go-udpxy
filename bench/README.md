@@ -92,3 +92,36 @@ datagrams it used 31.5% less CPU than msd_lite with lower P99. At
 msd_lite but added about 54 ms to P99. The byte-based thresholds fill
 faster at higher bitrates. All measured packet sequences were intact.
 These short loopback trials do not establish a universal performance lead.
+
+## Channel startup
+
+Use Linux loopback, Python 3, and FFmpeg with libx264. Run from the project
+root with TCP ports 14432–14434 and UDP port 24152 free.
+
+```sh
+project=$PWD
+work=$(mktemp -d)
+mkdir "$work/old"
+git archive v0.2.0 | tar -x -C "$work/old"
+(cd "$work/old" && CGO_ENABLED=0 go build -buildvcs=false -o "$work/main" .)
+CGO_ENABLED=0 go build -o "$work/opt" .
+(cd "$work" && python3 "$project/bench/startup.py")
+```
+
+The three processes receive the same 4 Mbps H.264 broadcast with a two-second
+keyframe interval and use `-batch 75ms -adaptive -sendfile`. The third also
+uses `-prejoin` with a 2.5-second history. Requests start at several offsets
+in the keyframe cycle after the favorite has warmed up. The first byte is
+measured with a new HTTP connection. Frame timing includes starting FFmpeg,
+probing with a small analysis budget and decoding one 320×240 grayscale
+frame. It excludes rendering, ISP join latency and TV application buffering.
+
+Median times on an AMD EPYC 9V74 VM with Go 1.27.5:
+
+| Measurement | v0.2.0 | On demand | Prejoined |
+| --- | ---: | ---: | ---: |
+| First TS byte, 10 requests | 11.05 ms | 4.20 ms | 0.90 ms |
+| First frame, 7 requests | 1606.8 ms | 1583.9 ms | 91.6 ms |
+
+The prejoined picture can be older than live. The on-demand reader still
+waits for a decodable keyframe when joining mid-stream.

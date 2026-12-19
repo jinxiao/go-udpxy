@@ -74,7 +74,7 @@ func TestUnsubscribeReleasesQueuedFiles(t *testing.T) {
 	addr := streamKey{addr: netip.MustParseAddrPort("239.255.42.61:4567")}
 	for _, evicted := range []bool{false, true} {
 		ch := make(chan *block, 1)
-		h := &stream{viewers: map[chan *block]struct{}{ch: {}, make(chan *block): {}}}
+		h := &stream{viewers: map[chan *block]bool{ch: false, make(chan *block): false}}
 		p := &streams{active: map[streamKey]*stream{addr: h}}
 		f := stageBlock([]byte("pending"))
 		if f == nil {
@@ -172,5 +172,17 @@ func TestSendfileWriteDeadline(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestEmptyFavoriteReleasesStagedFile(t *testing.T) {
+	f := stageBlock([]byte("last block"))
+	if f == nil {
+		t.Skip("memfd unavailable")
+	}
+	h := stream{warm: true}
+	h.publish(&block{file: f}, time.Now(), 0)
+	if _, err := f.Stat(); err == nil {
+		t.Fatal("file retained with no history or viewers")
 	}
 }

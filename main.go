@@ -20,6 +20,15 @@ func main() {
 	idle := flag.Duration("idle", 30*time.Second, "maximum wait for non-empty UDP data")
 	batch := flag.Duration("batch", 0, "Linux shared stream batching interval (1ms to 100ms, 0 disables)")
 	adaptive := flag.Bool("adaptive", false, "adapt each shared stream to its bitrate, with -batch as the maximum interval")
+	favorites := make(map[streamKey]bool)
+	flag.Func("prejoin", "keep a favorite rtp://group:port or udp://group:port joined (repeatable, requires -batch)", func(value string) error {
+		key, err := parseFavorite(value)
+		if err == nil {
+			favorites[key] = true
+		}
+		return err
+	})
+	prebuffer := flag.Duration("prebuffer", 2500*time.Millisecond, "recent data to send on prejoined channels (0 disables replay)")
 	var interval string
 	flag.StringVar(&interval, "renew", "0", "Linux multicast renewal interval (e.g. 2m, 0 disables)")
 	flag.StringVar(&interval, "M", "0", "multicast renewal interval in seconds")
@@ -43,11 +52,17 @@ func main() {
 	if *adaptive && *batch == 0 {
 		log.Fatal("-adaptive requires a positive -batch interval")
 	}
+	if len(favorites) > 0 && *batch == 0 {
+		log.Fatal("-prejoin requires -batch")
+	}
+	if *prebuffer < 0 {
+		log.Fatal("-prebuffer cannot be negative")
+	}
 	if *batch != 0 {
 		if runtime.GOOS != "linux" || *batch < time.Millisecond || *batch > 100*time.Millisecond || *batch >= *idle {
 			log.Fatal("-batch requires Linux and a duration from 1ms to 100ms shorter than -idle")
 		}
-		handler.shared = &streams{period: *batch, adaptive: *adaptive, active: make(map[streamKey]*stream)}
+		handler.shared = &streams{favorites: favorites, prebuffer: *prebuffer, period: *batch, adaptive: *adaptive, active: make(map[streamKey]*stream)}
 	}
 	server := http.Server{
 		Addr:              *listen,
@@ -61,6 +76,9 @@ func main() {
 		}
 		handler.shared.sendfile = true
 		server.ConnContext = withTCP
+	}
+	for key := range favorites {
+		go handler.keepJoined(key)
 	}
 	log.Printf("Listening on %s", *listen)
 	log.Fatal(server.ListenAndServe())

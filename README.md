@@ -87,8 +87,8 @@ Use `-batch 75ms -adaptive` to set an upper bound instead of a fixed interval.
 Each channel targets about 96 KiB per batch based on its observed bitrate.
 The timer can shrink to 1 ms as bitrate increases. This favors lower latency
 at high bitrates and may increase CPU usage. Scheduling and network delays
-can still push end-to-end latency above the timer interval. Adaptive mode
-uses one extra Linux timer descriptor per channel when available and falls
+can still push end-to-end latency above the timer interval. Both fixed and adaptive batching use
+one extra Linux timer descriptor per channel when available and fall
 back to a Go ticker if the kernel or sandbox prevents timer use.
 
 Larger intervals reduce wakeups but can add about one interval of latency.

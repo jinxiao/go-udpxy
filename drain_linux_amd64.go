@@ -15,10 +15,15 @@ type mmsg struct {
 
 const batchWidth = 16
 
+// A 64 KiB stride maps all 16 packet prefixes to the same L1 cache sets.
+// Stagger slots by four cache lines so their starts span a 4 KiB page.
+// The iovec still exposes exactly datagramSize bytes to the kernel.
+const slotStride = datagramSize + 256
+
 type messages struct {
 	headers [batchWidth]mmsg
 	vectors [batchWidth]syscall.Iovec
-	data    [batchWidth][datagramSize]byte
+	data    [batchWidth][slotStride]byte
 }
 
 // Reuse full-sized slots across channels without reserving 1 MiB per stream.
@@ -92,6 +97,11 @@ func (r *receiver) receive(fd uintptr, buf []byte, dec *decoder, recv func(uintp
 			}
 			total += copy(buf[total:], dec.payload(m.data[r.next][:size]))
 			r.next++
+		}
+		// A short nonblocking vector normally means the kernel already
+		// reached EAGAIN. Avoid another syscall just to confirm it.
+		if r.count < batchWidth {
+			return total, nil
 		}
 	}
 	return total, nil

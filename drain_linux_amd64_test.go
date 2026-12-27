@@ -87,3 +87,34 @@ func TestReceiveBatches(t *testing.T) {
 		})
 	}
 }
+
+// A short nonblocking recvmmsg already attempted to fill the entire vector.
+// Preserve a packet left for a new output block without probing an empty socket.
+func TestShortReceiveBatch(t *testing.T) {
+	var r receiver
+	var dec decoder
+	calls := 0
+	receive := func(_ uintptr, m *messages) (int, syscall.Errno) {
+		calls++
+		if calls > 1 {
+			return 0, syscall.EAGAIN
+		}
+		for i := range 2 {
+			m.headers[i].size = 1316
+			for j := range 1316 {
+				m.data[i][j] = byte(i + 1)
+			}
+		}
+		return 2, 0
+	}
+	for i := range 2 {
+		var out [1316]byte
+		n, err := r.receive(0, out[:], &dec, receive)
+		if err != nil || n != len(out) || !bytes.Equal(out[:], bytes.Repeat([]byte{byte(i + 1)}, len(out))) {
+			t.Fatalf("block %d: n=%d err=%v", i, n, err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("short read made %d calls", calls)
+	}
+}

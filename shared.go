@@ -24,10 +24,15 @@ type streams struct {
 
 const blockSize = 256 << 10
 
+type stagedFile struct {
+	fd    int
+	valid bool
+}
+
 // A reader owns the block until publication. Each queued writer then
 // owns a reference, including blocks it must release on cancellation.
 type block struct {
-	file *os.File
+	file stagedFile
 	refs atomic.Int32
 	n    int
 	buf  [blockSize]byte
@@ -37,10 +42,7 @@ var blocks = sync.Pool{New: func() any { return new(block) }}
 
 func (b *block) release() {
 	if b.refs.Add(-1) == 0 {
-		if b.file != nil {
-			b.file.Close()
-			b.file = nil
-		}
+		b.file.close()
 		blocks.Put(b)
 	}
 }
@@ -65,9 +67,9 @@ func (s relay) subscribe(key streamKey) (*stream, chan *block, error) {
 			return nil, nil, err
 		}
 		h = &stream{conn: c, closeSocket: closeSocket, done: make(chan struct{}), viewers: make(map[chan *block]struct{})}
-		if pool.adaptive {
-			h.timer = openTimer()
-		}
+		// A periodic descriptor avoids intermediate Go poll timeouts for
+		// fixed and adaptive batches alike. A nil timer uses a Go ticker.
+		h.timer = openTimer()
 		pool.active[key] = h
 		go s.pump(key, h)
 	}
@@ -120,9 +122,7 @@ func (s relay) pump(key streamKey, h *stream) {
 			}
 			p.Lock()
 			if p.active[key] != h {
-				if b.file != nil {
-					b.file.Close()
-				}
+				b.file.close()
 				p.Unlock()
 				return
 			}
@@ -191,7 +191,7 @@ func (s relay) serveShared(w http.ResponseWriter, r *http.Request, key streamKey
 	}
 	defer s.shared.unsubscribe(key, h, ch)
 	ctrl := http.NewResponseController(w)
-	var raw syscall.RawConn
+	var raw *fileSender
 	started := false
 	for {
 		select {
@@ -248,17 +248,17 @@ func withTCP(ctx context.Context, conn net.Conn) context.Context {
 }
 
 // Raw writes require an unencoded, close-delimited HTTP/1 stream.
-func streamSocket(w http.ResponseWriter, r *http.Request) syscall.RawConn {
+func streamSocket(w http.ResponseWriter, r *http.Request) *fileSender {
 	h := w.Header()
 	if r.Method != http.MethodGet || r.ProtoMajor != 1 || r.TLS != nil || h.Get("Transfer-Encoding") != "identity" || h.Get("Content-Length") != "" || h.Get("Content-Encoding") != "" {
 		return nil
 	}
 	raw, _ := r.Context().Value(tcpKey{}).(syscall.RawConn)
-	return raw
+	return newFileSender(raw)
 }
 
-func (b *block) writeTo(w http.ResponseWriter, ctrl *http.ResponseController, raw syscall.RawConn) error {
-	if raw != nil && b.file != nil {
+func (b *block) writeTo(w http.ResponseWriter, ctrl *http.ResponseController, raw *fileSender) error {
+	if raw != nil && b.file.valid {
 		// Commit headers and flush any buffered body before bypassing net/http.
 		if err := ctrl.Flush(); err != nil {
 			return err

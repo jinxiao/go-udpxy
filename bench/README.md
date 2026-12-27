@@ -1,5 +1,7 @@
 # Same-channel relay comparison
 
+See [the Linux UDP and RTP sweep](linux25.md) for the latest results and four-core test script.
+
 See [the matched-latency CPU comparison](cpu.md) for the adaptive sendfile path,
 per-viewer delivery checks and Intel N100 test instructions.
 

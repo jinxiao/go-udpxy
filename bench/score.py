@@ -15,12 +15,13 @@ def score(paths, candidate, repeats):
                     continue
                 key = tuple(int(row[k]) for k in ('viewers', 'bytes', 'pps', 'seconds'))
                 viewers, size, rate, seconds = key
+                key = (row.get("protocol", "udp"), *key)
                 if int(row['packets']) != viewers * rate * seconds:
                     raise ValueError(f'{path}: incomplete packet count for {server} {key}')
                 loads[key][server].append((float(row['cpu_ms_per_s']), float(row['p99_ms'])))
     if not loads:
         raise ValueError('no matching samples')
-    print('viewers bytes pps seconds msd_cpu go_cpu msd_p99 go_p99 savings target')
+    print('protocol viewers bytes pps seconds msd_cpu go_cpu msd_p99 go_p99 savings target')
     passed = True
     for key, runs in loads.items():
         if any(len(runs[name]) != repeats for name in ('msd', candidate)):
@@ -38,7 +39,8 @@ def score(paths, candidate, repeats):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('paths', nargs='+')
-    parser.add_argument('--candidate', choices=['offset', 'opt', 'v3'], default='opt')
+    candidates = ['main', 'offset', 'opt', 'v3', 'pgo-relay', 'main-fixed', 'opt-fixed', 'opt-17ms']
+    parser.add_argument('--candidate', choices=candidates, default='opt')
     parser.add_argument('--repeat', type=int, default=3)
     args = parser.parse_args()
     raise SystemExit(0 if score(args.paths, args.candidate, args.repeat) else 1)

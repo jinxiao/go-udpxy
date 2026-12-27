@@ -118,3 +118,40 @@ func TestShortReceiveBatch(t *testing.T) {
 		t.Fatalf("short read made %d calls", calls)
 	}
 }
+
+// Isolate packet layout from kernel and socket scheduling. Mimic a full
+// vector of RTP datagrams being filled, decoded and copied into a block.
+func BenchmarkReceiveLayout(b *testing.B) {
+	for _, layout := range []struct {
+		name   string
+		stride int
+	}{{"aligned", datagramSize}, {"staggered", slotStride}} {
+		b.Run(layout.name, func(b *testing.B) {
+			var dec decoder
+			src := make([]byte, 12+7*188)
+			src[0], src[1] = 0x80, 33
+			for i := 12; i < len(src); i += 188 {
+				src[i] = 0x47
+			}
+			buf := make([]byte, batchWidth*layout.stride)
+			out := make([]byte, blockSize)
+			offset := 0
+			b.SetBytes(batchWidth * 1316)
+			for b.Loop() {
+				for i := range batchWidth {
+					copy(buf[i*layout.stride:], src)
+				}
+				if offset+batchWidth*1316 > len(out) {
+					offset = 0
+				}
+				for i := range batchWidth {
+					start := i * layout.stride
+					offset += copy(out[offset:], dec.payload(buf[start:start+len(src)]))
+				}
+			}
+			if offset == 0 || out[offset-188] != 0x47 {
+				b.Fatal("missing TS payload")
+			}
+		})
+	}
+}

@@ -16,7 +16,6 @@ import time
 HOST = '127.0.0.1'
 PORT = 14030
 DEST = ('239.255.73.41', 24132)
-URL = '/udp/%s:%d' % DEST
 GO = ['-listen', f'{HOST}:{PORT}', '-interface', 'lo']
 SERVERS = {
     'msd': ['./build/src/msd_lite', '-c', str(Path('msd.conf').resolve())],
@@ -26,8 +25,11 @@ SERVERS = {
     'shared': ['./shared', *GO, '-batch', '75ms'],
 }
 DEFAULT_SERVERS = list(SERVERS)
-for binary in ("main", "offset", "opt", "v3"):
+for binary in ("main", "offset", "opt", "v3", "pgo-relay", "train"):
     SERVERS[binary] = [f"./{binary}", *GO, "-batch", "75ms", "-adaptive", "-sendfile"]
+for binary in ("main", "opt"):
+    SERVERS[binary + "-fixed"] = [f"./{binary}", *GO, "-batch", "75ms", "-sendfile"]
+SERVERS['opt-17ms'] = ['./opt', *GO, '-batch', '17ms', '-adaptive', '-sendfile']
 PACKET = (b'\x47\x01\x01\x10' + b'\xff' * 184) * 7
 
 
@@ -61,8 +63,8 @@ def receive(samples, last):
             buf.extend(data)
             size = len(buf) // len(PACKET) * len(PACKET)
             for offset in range(0, size, len(PACKET)):
-                if buf[offset] != 0x47:
-                    raise ValueError('unaligned transport stream')
+                if not buf.startswith(PACKET[:4], offset) or not buf.startswith(TAIL, offset + 20):
+                    raise ValueError('corrupt or unaligned transport stream')
                 seq, sent = struct.unpack_from('!QQ', buf, offset + 4)
                 samples.append((seq, now - sent))
                 if seq >= last:
@@ -102,11 +104,17 @@ def run(name, viewers, seconds, rate):
                 if delay > 0:
                     time.sleep(delay / 10**9)
                 struct.pack_into('!QQ', packet, 4, i, time.monotonic_ns())
-                out.sendto(packet, DEST)
+                if args.protocol == 'rtp':
+                    header = struct.pack('!BBHII', 128, 33, i % 65536, (i * 90000 // rate) % 2**32, 42)
+                    out.sendto(header + packet, DEST)
+                else:
+                    out.sendto(packet, DEST)
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGTERM)
-        proc.wait(timeout=5)
+        code = proc.wait(timeout=5)
+        if name == 'train' and code:
+            raise RuntimeError(f'profile collection failed with exit status {code}')
     for thread in threads:
         thread.join()
     delays = []
@@ -117,7 +125,7 @@ def run(name, viewers, seconds, rate):
         delays.extend(d for _, d in measured)
     delays.sort()
     return [name, viewers, len(PACKET), rate, seconds, round(cpu / elapsed / 1e6, 3),
-            round(delays[len(delays) * 99 // 100] / 1e6, 3), len(delays)]
+            round(delays[len(delays) * 99 // 100] / 1e6, 3), len(delays), args.protocol]
 
 
 if __name__ == '__main__':
@@ -129,10 +137,13 @@ if __name__ == '__main__':
     parser.add_argument("--ts", type=int, default=7, choices=range(1,8))
     parser.add_argument('--rate', type=int, default=1000)
     parser.add_argument('--repeat', type=int, default=3)
+    parser.add_argument('--protocol', choices=['udp', 'rtp'], default='udp')
     args = parser.parse_args()
-    writer = csv.writer(sys.stdout)
-    writer.writerow(['server', 'viewers', 'bytes', 'pps', 'seconds', 'cpu_ms_per_s', 'p99_ms', 'packets'])
+    URL = '/%s/%s:%d' % (args.protocol, *DEST)
+    writer = csv.writer(sys.stdout, lineterminator='\n')
+    writer.writerow(['server', 'viewers', 'bytes', 'pps', 'seconds', 'cpu_ms_per_s', 'p99_ms', 'packets', 'protocol'])
     PACKET = PACKET[:188 * args.ts]
+    TAIL = PACKET[20:]
     for trial in range(args.repeat):
         shift = trial % len(args.servers)
         for n in args.viewers:

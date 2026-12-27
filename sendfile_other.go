@@ -2,11 +2,12 @@
 
 package main
 
-import (
-	"os"
-	"syscall"
-)
+import "syscall"
 
-func stageBlock([]byte) *os.File { return nil }
+func stageBlock([]byte) stagedFile { return stagedFile{} }
+func (*stagedFile) close()         {}
 
-func (*block) sendTo(syscall.RawConn) (bool, error) { return false, nil }
+type fileSender struct{}
+
+func newFileSender(syscall.RawConn) *fileSender { return nil }
+func (*block) sendTo(*fileSender) (bool, error) { return false, nil }

@@ -28,6 +28,11 @@ func (c *batchClock) wait(done <-chan struct{}, period time.Duration) bool {
 		if _, err := c.timer.Read(buf[:]); err == nil {
 			return true
 		}
+		select {
+		case <-done:
+			return false
+		default:
+		}
 		c.ticker = time.NewTicker(period)
 	}
 	select {

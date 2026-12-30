@@ -81,12 +81,18 @@ func (r *renewals) open(addr netip.AddrPort, batch bool) (multicastSocket, func(
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		c.Close()
-		delete(sub.sockets, c)
-		if len(sub.sockets) == 0 {
-			sub.timer.Stop()
-			delete(r.groups, group)
-		}
+		r.detach(group, sub, c)
 	}), nil
+}
+
+// Called with r.mu locked. Guard against deleting a replacement subscription
+// when a delayed release runs after refresh already detached the last socket.
+func (r *renewals) detach(group netip.Addr, sub *subscription, c multicastSocket) {
+	delete(sub.sockets, c)
+	if len(sub.sockets) == 0 && r.groups[group] == sub {
+		sub.timer.Stop()
+		delete(r.groups, group)
+	}
 }
 
 func (r *renewals) refresh(group netip.Addr, sub *subscription) {
@@ -104,7 +110,11 @@ func (r *renewals) refresh(group netip.Addr, sub *subscription) {
 		if err := membership(c, r.iface, group, true); err != nil {
 			log.Printf("rejoin %s: %v; closing affected socket", group, err)
 			c.Close()
+			r.detach(group, sub, c)
 		}
+	}
+	if r.groups[group] != sub {
+		return
 	}
 	sub.timer.Reset(r.interval)
 }

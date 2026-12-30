@@ -35,6 +35,11 @@ func listenGroup(iface *net.Interface, addr netip.AddrPort, batch bool) (multica
 		return nil, err
 	}
 
+	if batch {
+		if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, 2<<20); err != nil {
+			return nil, err
+		}
+	}
 	if err := membership(file, iface, addr.Addr(), true); err != nil {
 		return nil, err
 	}
@@ -42,9 +47,6 @@ func listenGroup(iface *net.Interface, addr netip.AddrPort, batch bool) (multica
 		// Wrap the blocking descriptor before switching to nonblocking mode.
 		// Only the batch timer needs to wake the reader, not Go's network poller.
 		if err := syscall.SetNonblock(fd, true); err != nil {
-			return nil, err
-		}
-		if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, 2<<20); err != nil {
 			return nil, err
 		}
 		keep = true

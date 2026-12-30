@@ -122,7 +122,9 @@ func (s relay) pump(key streamKey, h *stream) {
 			if p.active[key] != h {
 				if b.file != nil {
 					b.file.Close()
+					b.file = nil
 				}
+				blocks.Put(b)
 				p.Unlock()
 				return
 			}

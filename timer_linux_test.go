@@ -38,6 +38,9 @@ func TestBatchClock(t *testing.T) {
 				if !ok {
 					t.Fatal("unexpected tick")
 				}
+				if useFD && c.ticker != nil {
+					t.Fatal("unexpected fallback ticker on shutdown")
+				}
 			case <-time.After(time.Second):
 				t.Fatal("clock did not stop")
 			}

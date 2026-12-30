@@ -90,3 +90,62 @@ func TestRenewalRestoresMemberships(t *testing.T) {
 func TestHTTPAcrossRenewals(t *testing.T) {
 	testStream(t, 100*time.Millisecond, nil)
 }
+
+func TestRenewalRejoinFailureDetachesSocket(t *testing.T) {
+	iface, err := net.InterfaceByName("lo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &renewals{iface: iface, interval: time.Hour}
+	addr := netip.MustParseAddrPort("239.255.42.102:0")
+	first, closeFirst, err := r.listen(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	oldSub := r.groups[addr.Addr()]
+	r.mu.Unlock()
+	if oldSub == nil || len(oldSub.sockets) != 1 {
+		closeFirst()
+		t.Fatal("expected one subscription with one socket")
+	}
+
+	// Close the socket directly so refresh fails to rejoin it before release runs.
+	if err := first.Close(); err != nil {
+		closeFirst()
+		t.Fatal(err)
+	}
+	r.refresh(addr.Addr(), oldSub)
+
+	r.mu.Lock()
+	if len(oldSub.sockets) != 0 {
+		r.mu.Unlock()
+		closeFirst()
+		t.Fatalf("expected failed socket to be detached, got %d remaining", len(oldSub.sockets))
+	}
+	if _, ok := r.groups[addr.Addr()]; ok {
+		r.mu.Unlock()
+		closeFirst()
+		t.Fatal("expected empty subscription to be removed after rejoin failure")
+	}
+	r.mu.Unlock()
+
+	// A delayed release from the old socket must not drop a replacement subscription.
+	second, closeSecond, err := r.listen(addr)
+	if err != nil {
+		closeFirst()
+		t.Fatal(err)
+	}
+	defer closeSecond()
+	closeFirst()
+
+	r.mu.Lock()
+	newSub := r.groups[addr.Addr()]
+	r.mu.Unlock()
+	if newSub == nil || newSub == oldSub {
+		t.Fatal("delayed release removed replacement subscription")
+	}
+	if _, ok := newSub.sockets[second]; !ok || len(newSub.sockets) != 1 {
+		t.Fatalf("unexpected replacement sockets: %d", len(newSub.sockets))
+	}
+}
